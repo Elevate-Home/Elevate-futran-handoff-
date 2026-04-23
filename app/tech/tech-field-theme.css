@@ -1,0 +1,96 @@
+/**
+ * Phase 7.5 — Dark field-visibility theme for /tech/*.
+ *
+ * This file overrides the root design tokens ONLY inside
+ * `.tech-field`, which wraps every /tech/* route via TechAppShell.
+ * Admin and customer surfaces are untouched.
+ *
+ * Optimization target: one-handed sunlight use on a phone.
+ *   - Push background to pure black so OLED dims everything
+ *     that isn't foreground content.
+ *   - Raise foreground to near-white (the root is already high
+ *     contrast; we bump it a notch and tune muted text up so a
+ *     tech doesn't lose secondary info at 40% brightness).
+ *   - Saturate destructive + accent so an alert reads instantly
+ *     on a sunny driveway.
+ *   - Keep primary (EHA gold) exactly where it was in root —
+ *     brand consistency trumps micro-optimization for a color
+ *     the customer also sees on invoices.
+ *
+ * Why scoped (not a second globals file): preserves the admin
+ * surface's exact look and lets us revert /tech/* with a single
+ * line change in the layout if a tech finds a regression.
+ */
+
+.tech-field {
+  /* Base surfaces pushed one step darker for OLED / sunlight.
+     Card and muted stay distinguishable — gap widened so the
+     border between them reads without a 1px line. */
+  --background: #000000;
+  --card: #0a0a0a;
+  --popover: #0a0a0a;
+  --muted: #141414;
+  --input: #141414;
+  --secondary: #141414;
+  --border: #2a2a2a;
+
+  /* Higher-contrast text. Pure white is harsh on OLED; 98 reads
+     cleaner and still clears WCAG-AAA over black. Muted stays
+     legible at 65% luminance instead of the admin's 53%. */
+  --foreground: #fafafa;
+  --card-foreground: #fafafa;
+  --popover-foreground: #fafafa;
+  --secondary-foreground: #fafafa;
+  --muted-foreground: #a8a8a8;
+
+  /* Alerts get more saturation. Destructive stays red, but we
+     shift to a field-punchy tone that reads at distance. Accent
+     goes to a hotter orange so "warning" distinguishes from
+     "error" at a glance. */
+  --destructive: #ef4444;
+  --destructive-foreground: #fff5f5;
+  --accent: #ff6a1a;
+
+  /* Primary + ring unchanged — EHA gold is the brand. */
+  /* --primary inherits from :root */
+
+  /* Elevate tokens used by bespoke surfaces (telemetry panel,
+     status dots). Bumped green for clearer "normal" signalling
+     against a darker background. */
+  --elevate-surface: #0f0f0f;
+  --elevate-green: #34d399;
+}
+
+/**
+ * Extra utilities the field UI leans on. Kept scoped so admin
+ * and customer shells can't accidentally inherit them.
+ */
+.tech-field .tech-outdoor-contrast {
+  /* Used by the briefing panel's identity block + the my-jobs
+     list rows. Slight inner glow on hover so a gloved thumb can
+     feel where focus is before it taps. */
+  text-shadow: 0 0 0.5px rgba(255, 255, 255, 0.4);
+}
+
+.tech-field .tech-alert-ring {
+  /* Destructive chips get a soft ring. Useful for the telemetry
+     panel's out-of-range tile border without needing a second
+     utility call site. */
+  box-shadow:
+    0 0 0 1px var(--destructive),
+    0 0 12px color-mix(in srgb, var(--destructive) 25%, transparent);
+}
+
+/**
+ * Larger tap affordance for secondary controls. The shell
+ * already enforces ≥44px on primary actions; this knocks
+ * chip-sized buttons up to ≥40px so a gloved tech can land
+ * them reliably. Applied via a data-attribute so we don't have
+ * to touch every chip.
+ */
+.tech-field [data-tech-tap="primary"] {
+  min-height: 44px;
+}
+.tech-field [data-tech-tap="secondary"] {
+  min-height: 40px;
+}

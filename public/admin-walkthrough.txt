@@ -1,0 +1,841 @@
+================================================================================
+                ELEVATE HOME — ADMIN CONSOLE WALKTHROUGH
+                For admin-tier operators
+                Last revised: 2026-04-20
+================================================================================
+
+This document is the operator's reference for the /admin console. Read it
+end-to-end once; after that, use the Table of Contents to jump.
+
+Anything described here as "admin-tier only" requires a Supabase Auth user
+whose public.users.tier = 'admin'. Everything else is either open to both
+admins and employees (per-section permissions) or open to everyone at the
+app shell level (sign-in, their own account).
+
+
+--------------------------------------------------------------------------------
+                             TABLE OF CONTENTS
+--------------------------------------------------------------------------------
+
+   1.  Mental model: admins vs. employees vs. customers
+   2.  How to sign in the first time
+   3.  Access levels (none / view / edit / manage / admin)
+   4.  Onboarding a new employee, step by step
+          4A. Support role
+          4B. Technician role
+          4C. Granting custom per-section access
+          4D. Suspending or terminating an employee
+   5.  Tab-by-tab walkthrough
+          5.1  Dashboard
+          5.2  User Management
+          5.3  Preorders
+          5.4  Customer Lookup
+          5.5  IAQ Store Manager
+          5.6  Coupons & Promotions
+          5.7  Content Manager
+          5.8  Employee Access
+          5.9  Admin Controls  (feature flags, entitlements, HCP worker,
+                                 kill switch, maintenance mode)
+          5.10 Audit Logs
+          5.11 Settings
+   6.  Tech console (/tech) — what techs see, and how admin settings
+       affect it
+   7.  Kill switches and emergency procedures
+   8.  What gets audited (and what doesn't)
+   9.  Glossary
+  10.  Troubleshooting
+
+
+================================================================================
+ 1. MENTAL MODEL: ADMINS VS. EMPLOYEES VS. CUSTOMERS
+================================================================================
+
+There are three classes of account in the system. They are distinguished
+by two tables:
+
+   public.users.tier           -- 'free' | 'paid' | 'admin'
+   public.employees            -- role_template + per-section grants
+
+An account can be more than one of these at once. The key rule:
+
+   - If users.tier = 'admin' --> total access, bypasses every section gate.
+   - Else if a linked employees row exists with status='active' -->
+     access is determined cell-by-cell in employee_permissions, checked
+     by lib/admin-guard.ts::requireSectionAccess().
+   - Else --> no admin surface. Consumer app only.
+
+The consequence: an admin is NOT an employee. Employees are the day-to-day
+staff (techs, support reps). Admins are the 1-3 people who own the system,
+manage employees, and can break glass in emergencies.
+
+When you ask the question "who should I give admin tier?", the answer is
+"the people you'd trust to delete the company". Everyone else gets an
+employee row with a role template.
+
+
+================================================================================
+ 2. HOW TO SIGN IN THE FIRST TIME
+================================================================================
+
+1. Open /admin on your deployed domain.
+2. You'll hit the consumer sign-in page first. Sign in with the Supabase
+   Auth email that was promoted to tier='admin' in the database.
+3. On success, the middleware detects tier='admin' and redirects you into
+   the admin console. You land on the Dashboard.
+4. The sidebar shows all 11 sections. For admins, every section is
+   clickable. If a section is greyed out, your tier is not 'admin' --
+   log out and verify.
+
+Creating the first admin: an engineer with DB access must run
+`UPDATE public.users SET tier = 'admin' WHERE email = 'you@company.com';`
+once. Every admin you create after that is done via this same SQL (there
+is deliberately NO "promote to admin" button in the UI).
+
+Signing out is the "Sign out" row in the bottom-left of the sidebar.
+It performs a hard navigation to clear all in-memory React state; this
+is intentional.
+
+
+================================================================================
+ 3. ACCESS LEVELS
+================================================================================
+
+Every (employee, section) pair has one of five access levels. These are
+ordered from least to most privilege:
+
+   none     -- Section hidden in the employee's sidebar. Server actions
+                under this section will return Forbidden.
+   view     -- Read-only. Employee sees data, but Save / Edit / Delete
+                buttons are absent or disabled.
+   edit     -- Can edit existing rows. Cannot create new rows or delete.
+                This is the right level for most day-to-day operators.
+   manage   -- Full CRUD inside the section. Create, edit, delete. This
+                does NOT grant access to other sections.
+   admin    -- Manage + the ability to grant permissions to OTHER
+                employees inside this section. Rarely used; reserved
+                for lead support / lead dispatcher.
+
+Notes on behavior:
+
+   - Role templates set a default baseline across every section. You
+     pick a template when you create an employee; you can then override
+     individual cells.
+   - An unset / missing permission row is equivalent to 'none'.
+   - Admin-tier users bypass this matrix entirely.
+
+
+================================================================================
+ 4. ONBOARDING A NEW EMPLOYEE, STEP BY STEP
+================================================================================
+
+The system supports two templates for new hires right now:
+
+   Support (office / front-desk staff)
+   Tech    (field technicians)
+
+Legacy templates (Manager, Dispatcher, Viewer) exist in code so that
+old rows render correctly, but the "New Employee" form only lets you
+pick Support or Tech.
+
+PREREQUISITE: the person must first exist as a Supabase Auth user.
+There are two ways this happens:
+
+   A) They created a consumer account themselves (free or paid). The
+      cleanest case -- you already have a users row to link.
+   B) They have never logged in. You'll need to invite them through
+      Supabase Auth (or have them register first, then link).
+
+--------------------------------------------------------------------------------
+ 4A. SUPPORT ROLE
+--------------------------------------------------------------------------------
+
+Who this is for: front desk, office coordinators, anyone who needs to
+look up customer records, check preorder status, apply an existing
+coupon code, but should NOT be able to change pricing, store
+inventory, or content.
+
+Steps:
+
+   1.  Go to /admin/employees.
+   2.  Click "New Employee" (top right).
+   3.  Fill in:
+          Full name       -- Displayed everywhere.
+          Email           -- Must match the Supabase Auth account.
+          Phone           -- Optional, internal only.
+          Title           -- Free text (e.g. "Office Coordinator").
+          Role template   -- Select "Customer Support".
+          Status          -- Leave "Active".
+          Internal notes  -- Free text, visible only to admins.
+   4.  Save. The row is created with the Support baseline permissions:
+          dashboard   = view
+          users       = view
+          preorders   = view
+          customers   = edit
+          store       = view
+          coupons     = view
+          content     = none
+          employees   = none
+          controls    = none
+          audit       = none
+          settings    = none
+          tech        = none
+   5.  Link the employee to the Supabase Auth user (drawer -> "Link
+       user"). Type the email; if an auth user exists, you'll see a
+       confirmation pill. Click Link.
+   6.  Notify the employee. They sign in at /admin with their normal
+       email + password. They'll see only the sections their permissions
+       allow.
+
+What the Support person now experiences:
+
+   - Sees Dashboard, User Management (read-only), Preorders (read-only),
+     Customer Lookup (editable), IAQ Store Manager (read-only),
+     Coupons & Promotions (read-only).
+   - Cannot change site content, feature flags, or other employees.
+   - Every edit they make to a customer is recorded in the audit feed
+     with their name as the actor.
+
+--------------------------------------------------------------------------------
+ 4B. TECHNICIAN ROLE
+--------------------------------------------------------------------------------
+
+Who this is for: field techs who roll out to customer sites. They use
+the tech console (/tech/*), not the full admin surface.
+
+Steps:
+
+   1.  Go to /admin/employees. Click "New Employee".
+   2.  Fill in the same fields as Support, but choose "Technician" for
+       the role template.
+   3.  Save. The baseline permissions are:
+          dashboard   = view
+          preorders   = view
+          customers   = view
+          store       = view
+          tech        = edit
+          (all other sections = none)
+   4.  Link the Supabase Auth user.
+   5.  Have the tech sign in at /tech on their phone. They'll land on
+       the tech console directly (the tech surface recognizes employees
+       with tech=edit and skips the admin chrome).
+   6.  Assign jobs:
+          - Open /admin/customers/matched. Click a paid customer whose
+            HCP jobs are mirrored.
+          - Inside the matched-customer drawer, expand a job row.
+          - In the "Assigned Technicians" block, use the combo box to
+            pick your new tech and click Assign.
+          - They will see the job on /tech/my-jobs immediately.
+
+What the tech now experiences:
+
+   - Mobile-first dark field theme on all /tech/* pages.
+   - /tech/console: master customer briefing panel with identity,
+     health profile, recent jobs, telemetry shell.
+   - /tech/my-jobs: their assigned jobs grouped Today / Upcoming /
+     Recent.
+   - /tech/jobs/[hcp_id]: per-job detail with notes (voice dictation
+     + AI clean-up), AI diagnostic suggestions, document uploads,
+     telemetry charts.
+   - Voice transcripts never leave the device -- transcription is
+     on-device via the Web Speech API.
+
+--------------------------------------------------------------------------------
+ 4C. GRANTING CUSTOM PER-SECTION ACCESS
+--------------------------------------------------------------------------------
+
+Sometimes the template isn't quite right. For example, your lead
+support rep should also be able to create coupons.
+
+   1.  Open /admin/employees, click the employee row to open the drawer.
+   2.  Select the "Permissions" tab.
+   3.  Each row is a section; each cell is an access level. Click a
+       cell to change it -- the change is saved immediately and written
+       to the audit feed with the old/new values.
+   4.  The employee will see the effect on their very next page load
+       (no sign-out needed).
+
+Rules of thumb:
+
+   - Never grant 'manage' or 'admin' on the Employees section to
+     anyone except the 1-2 people you genuinely trust to create other
+     accounts.
+   - Never grant access to Admin Controls, Settings, or Audit Logs to
+     anyone who doesn't need to operate the platform itself.
+   - If in doubt, start at 'view' and upgrade when asked.
+
+--------------------------------------------------------------------------------
+ 4D. SUSPENDING OR TERMINATING AN EMPLOYEE
+--------------------------------------------------------------------------------
+
+If a staff change happens, you have three options:
+
+   Suspend    -- Temporary. Status = 'suspended'. The employee can
+                  still sign in to the consumer app (if they have an
+                  account) but every admin/tech server action returns
+                  Forbidden. Use this for leave, investigation, etc.
+   Terminate  -- Permanent. Status = 'terminated'. Same block effect
+                  as suspended. Kept for historical audit.
+   Unlink     -- Clear linked_user_id without changing status. The
+                  employee row stays in the table but is no longer
+                  associated with any Supabase Auth account.
+
+To suspend or terminate:
+
+   1.  Open the employee drawer.
+   2.  Go to the "Status" section.
+   3.  Pick the new status and confirm.
+   4.  The change is audited.
+
+Important: suspending does NOT sign the person out of their consumer
+account. It only blocks their employee privileges. If you also want to
+kill their ability to log in at all, you must disable the Supabase
+Auth user in Supabase directly.
+
+
+================================================================================
+ 5. TAB-BY-TAB WALKTHROUGH
+================================================================================
+
+Every tab is reachable from the left sidebar. The sidebar is the same
+for every admin; for employees, sections they lack access to are
+hidden from the sidebar entirely.
+
+--------------------------------------------------------------------------------
+ 5.1 DASHBOARD  /admin
+--------------------------------------------------------------------------------
+
+Purpose: read-only operations overview.
+
+Shows:
+   - Total user count by tier (free / paid / admin).
+   - Recent preorders (paid but not yet activated).
+   - HCP writeback queue health (counts by status: pending, in-flight,
+     succeeded, failed, dead).
+   - Recent audit activity (top 10).
+
+Nothing on this tab is editable. It's the "am I on the right page"
+board you check first thing in the morning.
+
+Consumer/tech effect: none.
+
+--------------------------------------------------------------------------------
+ 5.2 USER MANAGEMENT  /admin/users
+--------------------------------------------------------------------------------
+
+Purpose: the directory of every account across every tier.
+
+Actions:
+   - Search by email, name, or phone.
+   - View a user's tier, signup date, last login.
+   - Toggle tier between 'free' and 'paid' (the VIP upgrade / downgrade).
+     The admin server action is gated by 'users' section = manage.
+
+Consumer effect:
+
+   - Upgrading a user to 'paid' immediately unlocks every paid-tier
+     feature for them on next login (Savings Vault, Weather Insights
+     (if flag on), Ask a Tech (if flag on + entitlement allows)).
+   - Downgrading from 'paid' to 'free' immediately locks those
+     features on next login.
+
+Security notes:
+   - 'admin' tier is NOT assignable via this UI. Only SQL can create
+     admins.
+   - Every tier change is audited with actor + old/new tier + reason.
+
+--------------------------------------------------------------------------------
+ 5.3 PREORDERS  /admin/preorders
+--------------------------------------------------------------------------------
+
+Purpose: the VIP $49 reservation pipeline.
+
+Each row is a preorder (paid or pending). Columns include:
+   - Customer name, email, phone, address.
+   - Stripe payment status.
+   - HCP mirror link (if matched to an HCP customer).
+   - Activation status (has the user set their password and activated).
+
+Actions:
+   - Click a row to open the detail view.
+   - Manually re-trigger the activation email if the welcome email
+     bounced.
+   - View the Stripe event that created this preorder.
+
+Consumer effect: a preorder in 'paid' status triggers the welcome
+email flow with a /welcome/set-password link. Once the user sets their
+password, their tier flips to 'paid' and they enter the main app.
+
+Admin-only power: you can refund via the Stripe dashboard; the webhook
+will fire and move the preorder to 'refunded' -- you don't need to
+do anything here.
+
+--------------------------------------------------------------------------------
+ 5.4 CUSTOMER LOOKUP  /admin/customers
+--------------------------------------------------------------------------------
+
+Purpose: day-to-day office support console. This is the single most
+used tab.
+
+Two sub-views:
+
+   All Customers     -- every user across every tier. Fast search.
+   Matched           -- paid customers whose account has been linked
+                         to an HCP customer record. This is the richer
+                         surface.
+
+The matched drawer (click any matched customer) is where the magic
+happens:
+
+   Overview tab      -- identity, contact info, lifetime stats.
+   Service tab       -- every HCP job for this customer, expandable,
+                         with admin notes, line items, and the
+                         per-tech ASSIGNMENT block (Phase 7.5). This is
+                         where you assign field techs to jobs.
+   Documents tab     -- uploaded PDFs (MeasureQuick reports, photos,
+                         contracts). Admin uploads are visible to
+                         techs on /tech.
+   Health tab        -- EHA-private customer health profile. PHI.
+                         Never auto-pushed to HCP. Visible only to
+                         admins + techs with tech=edit.
+   Notes tab         -- free-text internal notes, visible to techs.
+   Audit tab         -- everything that has happened to this customer.
+
+Consumer effect of admin actions here:
+   - Notes pushed to the HCP job via writeback MAY appear to the
+     customer if HCP is configured to show notes -- warn techs that
+     notes are customer-visible.
+   - Health profile edits are EHA-private; they never surface to the
+     customer.
+   - Document uploads are not customer-facing unless you explicitly
+     share a link.
+
+Tech effect: every edit you make here shows up in the field on the
+tech console within seconds.
+
+--------------------------------------------------------------------------------
+ 5.5 IAQ STORE MANAGER  /admin/store
+--------------------------------------------------------------------------------
+
+Purpose: merchandise the Indoor Air Quality store that paid-tier users
+see inside the consumer app.
+
+Actions:
+   - Create / edit / archive products.
+   - Set prices, descriptions, images, featured flags.
+   - Manage inventory counts and low-stock thresholds.
+   - Arrange merchandising order on the storefront.
+
+Consumer effect: every change is immediate. A product you archive
+disappears from the storefront on next load. A price change is live
+as soon as you Save.
+
+Required access level: store = manage to create / delete, store =
+edit to change prices and copy on existing products.
+
+--------------------------------------------------------------------------------
+ 5.6 COUPONS & PROMOTIONS  /admin/coupons
+--------------------------------------------------------------------------------
+
+Purpose: control promo codes and per-tier discount rules.
+
+Actions:
+   - Create a coupon: code, % or $ discount, expiration, usage cap,
+     tier eligibility.
+   - Deactivate a coupon without deleting it (preserves redemption
+     history).
+   - View redemption history per coupon.
+
+Consumer effect: applying a coupon at checkout runs the current rules.
+If you disable a coupon mid-session, in-flight checkouts that have
+already applied it succeed; new applications fail.
+
+Internal note: coupons also appear in the Savings Vault for paid-tier
+customers, which is how we drive repeat engagement. Featuring a coupon
+in the Vault is a separate toggle per row.
+
+--------------------------------------------------------------------------------
+ 5.7 CONTENT MANAGER  /admin/content
+--------------------------------------------------------------------------------
+
+Purpose: edit the evergreen surfaces of the consumer app without a
+code deploy.
+
+Actions:
+   - Banners: the marketing strip at the top of the consumer app.
+     Schedule start/end dates, choose audience (all / free / paid).
+   - FAQs: reorder, edit, deactivate. Shown on the help surface.
+   - Announcements: in-app toast / banner, per-audience.
+
+Consumer effect: changes are live within one request. Banners with
+scheduled start dates appear automatically when the date arrives.
+
+Required access level: content = manage.
+
+--------------------------------------------------------------------------------
+ 5.8 EMPLOYEE ACCESS  /admin/employees
+--------------------------------------------------------------------------------
+
+Purpose: the single source of truth for everyone who can reach the
+admin or tech surfaces. See Section 4 for onboarding.
+
+Actions on this page:
+   - List, filter (active / suspended / terminated / by role).
+   - Create, edit, link, unlink, suspend, terminate.
+   - Edit per-section permissions in the drawer.
+   - View the employee's history.
+
+Consumer effect: none directly. But this is the most consequential
+tab you have -- granting "employees = admin" access is effectively
+giving away the keys. Audit it quarterly.
+
+--------------------------------------------------------------------------------
+ 5.9 ADMIN CONTROLS  /admin/controls
+--------------------------------------------------------------------------------
+
+Purpose: system-wide kill switches, feature flags, tier entitlements,
+and the HCP writeback worker control panel.
+
+This is the most dangerous tab in the app. Treat every toggle as a
+production change.
+
+Sub-surfaces on this page:
+
+   A) FEATURE FLAGS
+   -----------------
+   Each flag has:
+      key             -- e.g. 'savings_vault', 'weather_insights'
+      label           -- Human-readable name shown in the table.
+      description     -- What it gates.
+      enabled         -- master on/off.
+      rollout_percent -- 0-100. If < 100, users are deterministically
+                           bucketed by user_id hash (stable).
+      audience        -- 'all' | 'paid' | 'free' | 'internal'.
+
+   Effect on consumer: flipping a flag from on to off hides the
+   corresponding feature for users in the audience. Users currently
+   using the feature are NOT signed out; they keep their current
+   session until they navigate.
+
+   Starter flags seeded:
+      elevate_ai_chat          (all, on)    -- the AI assistant
+      savings_vault            (paid, on)   -- coupon surface
+      weather_insights         (paid, off)  -- weather correlations
+      ask_a_tech               (paid, off)  -- async Q&A
+      internal_debug_panel     (internal)   -- staff-only diagnostics
+
+   B) TIER ENTITLEMENTS
+   ---------------------
+   Per-tier matrix over the same feature_key set. Each (tier, feature)
+   row has:
+      enabled      -- does this tier get the feature at all?
+      limit_value  -- numeric cap (e.g. "20 AI messages/day"). NULL
+                       means unlimited.
+      notes        -- free text, internal.
+
+   This is the cleanest place to model "free users get 20 chat
+   messages/day, paid users get unlimited". The consumer app reads
+   this table on every request.
+
+   C) HCP WRITEBACK WORKER
+   ------------------------
+   The queue that pushes admin/tech edits (notes, documents, tier
+   changes, job assignments) back to Housecall Pro. The control
+   panel exposes:
+
+      Kill switch           -- master disable. When on, every write
+                                 queues but nothing flushes. Safe to
+                                 leave on during maintenance.
+      Batch size            -- how many items per tick.
+      Tick cadence          -- driven by vercel.json cron, 5 min.
+      Worker health         -- last successful tick, current queue
+                                 depth, dead-letter count.
+      Replay dead letters   -- manually requeue items that exceeded
+                                 their retry budget.
+
+   Safe operations here:
+      - Flip the kill switch at any time. The queue will back up
+        but nothing is lost.
+      - Click "Dry run" to see what WOULD flush without actually
+        flushing.
+
+   Dangerous operations:
+      - Clearing the dead-letter queue purges rows that failed to
+        sync. Only do this after you understand why they failed.
+
+   D) MAINTENANCE MODE
+   --------------------
+   In app_config (singleton row):
+      maintenance_mode      -- boolean. When true, the consumer app
+                                 shows a full-screen maintenance
+                                 splash with maintenance_message.
+                                 Admin and tech surfaces are NOT
+                                 affected -- you can still work.
+      maintenance_message   -- markdown-capable text shown to users.
+
+   Use this for planned downtime. Flip it on, do your work, flip it
+   off.
+
+--------------------------------------------------------------------------------
+ 5.10 AUDIT LOGS  /admin/audit
+--------------------------------------------------------------------------------
+
+Purpose: an append-only feed of every mutating action performed by
+admins, employees, or system processes (webhooks, cron).
+
+Entries include:
+   - who (actor user id + denormalized name)
+   - when
+   - entity kind (user, preorder, coupon, hcp_job, etc.)
+   - entity id
+   - action verb
+   - a JSON diff of what changed
+
+Filters:
+   - By entity kind.
+   - By actor.
+   - By time range.
+
+Consumer effect: none. This is purely an admin surface.
+
+Important: the audit feed intentionally does NOT contain raw PHI.
+Health profile edits are recorded by FIELD NAMES only, never the
+values. This is a privacy choice, not an oversight.
+
+--------------------------------------------------------------------------------
+ 5.11 SETTINGS  /admin/settings
+--------------------------------------------------------------------------------
+
+Purpose: branding, legal, support, and notification defaults.
+
+Four settings groups, each a JSON blob:
+
+   branding
+      site_title       -- shown in the browser tab and header.
+      logo_url         -- /logo.png or a CDN URL.
+      primary_color    -- hex, used for accent colors.
+      footer_blurb     -- 1-sentence positioning line.
+
+   support
+      email            -- where the "Contact support" link points.
+      phone            -- displayed in the consumer app support panel.
+      hours            -- free text, e.g. "Mon-Fri 8am-6pm CT".
+      contact_cta_label -- button label.
+
+   legal
+      privacy_url      -- where the privacy footer link points.
+      terms_url        -- terms footer link.
+      cookie_banner_enabled -- show the cookie banner or not.
+
+   notifications
+      preorder_confirmation_enabled -- send the welcome email?
+      preorder_admin_notify_email   -- cc line for admin alerts.
+      low_stock_threshold_override  -- overrides product defaults.
+
+Consumer effect: every one of these surfaces is read live. A logo
+change is visible on the next request.
+
+Required access level: settings = manage.
+
+
+================================================================================
+ 6. TECH CONSOLE (/tech) — ADMIN IMPACT
+================================================================================
+
+The tech console is a separate surface at /tech/* with its own mobile-
+first dark field theme. Admins rarely visit it directly; here's how
+admin settings affect it:
+
+Admin action                           -- Tech effect
+----------------------------------------------------------------------
+Assign tech to a job                   -- Job shows up on /tech/my-jobs
+                                          immediately.
+Upload a document to a customer        -- Tech sees it under the
+                                          Documents panel on the job
+                                          detail page.
+Edit a customer's health profile       -- Tech sees the update in the
+                                          briefing panel within ~10s.
+Flip the HCP writeback kill switch     -- Tech's notes/docs still save
+                                          locally and queue; nothing
+                                          flushes until you flip it
+                                          back off.
+Disable AI features                    -- The "Clean up" button on
+                                          notes and the "Suggested
+                                          checks" card on the job
+                                          detail page both go dark
+                                          with an appropriate empty
+                                          state.
+Suspend the tech                       -- Their very next navigation
+                                          returns Forbidden and lands
+                                          them on the sign-in page.
+
+AI use on tech notes and diagnostics runs through the Vercel AI
+Gateway with Claude Opus 4.6. The prompts are built anonymously (no
+customer name, address, or phone). Raw health fields are never sent
+to the model. Every AI call is audited under the entity kind
+'hcp_job' (suggestions) or 'customer_note' (summaries) with a
+dedicated verb so you can audit AI usage.
+
+Voice dictation is 100% on-device (Web Speech API). No audio ever
+leaves the device. The final transcript is appended into the same
+job-note text that ships through the standard writeback queue.
+
+
+================================================================================
+ 7. KILL SWITCHES AND EMERGENCY PROCEDURES
+================================================================================
+
+In order of blast radius, least to most:
+
+   1. HCP WRITEBACK KILL SWITCH   -- /admin/controls -> HCP worker.
+      Stops all outbound writes to Housecall Pro. Writes still queue
+      safely. Use if HCP is erroring, rate-limiting, or you need to
+      stage a big batch of edits before they flush.
+
+   2. SUSPEND AN EMPLOYEE         -- /admin/employees -> drawer ->
+      Status. Immediately blocks their admin/tech access on next
+      request. Use if an employee account is compromised or if they
+      are on leave.
+
+   3. DISABLE A FEATURE FLAG      -- /admin/controls -> Feature flags.
+      Instantly turns off a feature for its audience. Use if a
+      feature is misbehaving in production.
+
+   4. MAINTENANCE MODE            -- /admin/controls -> App config ->
+      maintenance_mode = true. Locks the entire consumer app behind
+      a splash message. Admin + tech surfaces stay up so you can
+      still operate. Use for major incidents, DB migrations, or
+      coordinated deploys.
+
+   5. REVOKE AN ADMIN             -- SQL only.
+      `UPDATE public.users SET tier = 'free' WHERE id = ...`
+      Use if an admin account is compromised. There is deliberately
+      no UI button for this -- demoting an admin should always be
+      deliberate and slow.
+
+
+================================================================================
+ 8. WHAT GETS AUDITED (AND WHAT DOESN'T)
+================================================================================
+
+Audited:
+   - Every tier change on public.users.
+   - Every preorder mutation (activation, refund, tier flip).
+   - Every customer note, document upload/delete.
+   - Every job assignment / unassignment.
+   - Every health profile edit (field names only, never values).
+   - Every HCP writeback enqueue, dispatch, success, and failure.
+   - Every feature flag / entitlement / app_config change.
+   - Every employee mutation (create, permissions change, status
+     change, link/unlink).
+   - Every AI call for note cleanup or diagnostic suggestions.
+
+Not audited:
+   - Consumer-side reads (e.g. a user loading their own dashboard).
+   - AI chat conversations (persisted separately in the chat_messages
+     table with RLS).
+   - Telemetry snapshots (high-frequency; out of scope for audit).
+   - Anything done by Supabase Auth directly (password resets, magic
+     links). Use the Supabase Auth dashboard for those.
+
+
+================================================================================
+ 9. GLOSSARY
+================================================================================
+
+Admin tier
+   A user whose public.users.tier = 'admin'. Bypasses every section
+   gate. Created only via SQL.
+
+Audit feed
+   The admin_audit table, surfaced at /admin/audit. Append-only.
+
+Blob
+   Vercel Blob storage. We use it for PDFs and images (documents,
+   product photos). Scoped as private; access is proxied through a
+   server action that enforces permissions.
+
+Employee
+   A row in public.employees. Has a role template and a set of
+   per-section permissions. Must be linked to a Supabase Auth user to
+   actually sign in.
+
+Entitlement
+   A (tier, feature) row that says whether a given tier gets a given
+   feature and optionally a numeric cap.
+
+Feature flag
+   A per-feature on/off with rollout percent + audience. Read by the
+   consumer app on every request.
+
+HCP
+   Housecall Pro. The field service management system we integrate
+   with. We mirror HCP customers, jobs, and tags into our own tables;
+   writes go back via the writeback queue.
+
+Mirror
+   Our read cache of HCP data (hcp_customers, hcp_jobs, hcp_tags).
+   Refreshed by webhooks and by scheduled sync.
+
+Writeback queue
+   A Postgres-backed queue of pending writes to HCP. Processed by
+   the worker tick triggered by Vercel Cron every 5 minutes.
+
+PHI
+   Protected Health Information. In this app, the customer health
+   profile's 'conditions' and 'notes' fields are PHI. We never send
+   them to third-party services (including the AI model).
+
+Section key
+   A string identifying an admin surface (e.g. 'users', 'customers',
+   'tech'). Used in the permissions matrix.
+
+Kill switch
+   Any boolean that disables a subsystem without deleting data.
+
+
+================================================================================
+ 10. TROUBLESHOOTING
+================================================================================
+
+"I get Forbidden on every admin page."
+   Your users.tier is not 'admin'. Either: (a) the tier wasn't set,
+   (b) you signed in with the wrong email, or (c) you were demoted.
+   Check Supabase -> Auth -> Users for your user ID, then query
+   public.users for that ID.
+
+"An employee says they can't see the sidebar item."
+   Open their employee row. Check the Permissions tab. The section
+   must be at least 'view'. If it says 'view' and they still don't
+   see it: have them sign out and back in (cached layout).
+
+"HCP writes aren't going through."
+   /admin/controls -> HCP worker panel. Check: (1) kill switch off,
+   (2) queue depth reasonable, (3) last successful tick recent, (4)
+   dead-letter count. If all healthy but writes aren't happening,
+   check Sentry or the Vercel function logs for the cron route.
+
+"A customer says their VIP features disappeared."
+   /admin/users -> search them -> confirm tier. If tier='paid', next
+   check is /admin/controls -> feature flags -- was savings_vault
+   disabled? Then check tier_entitlements for paid -> savings_vault
+   enabled.
+
+"A tech says their job assignments are gone."
+   Two causes: (a) the job was unassigned by another admin (check
+   audit feed for the job's hcp_id), or (b) the HCP mirror row was
+   rebuilt and the assignment was cascade-deleted. Rare.
+
+"I flipped a feature flag but users don't see the change."
+   Feature flag reads are not cached per-request; they're read live.
+   If users don't see a change, have them reload. Stale service
+   worker is the most common cause in practice.
+
+"Something's wrong and I don't know what."
+   Flip maintenance_mode on. Flip HCP writeback kill switch on. Look
+   at the audit feed for the last 10 minutes of activity. File an
+   incident with the on-call engineer.
+
+
+================================================================================
+                              END OF DOCUMENT
+================================================================================
